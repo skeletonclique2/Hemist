@@ -83,6 +83,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-pro-latest}
       - SEARCH1API_KEY=${SEARCH1API_KEY}
       - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
       - ENVIRONMENT=${ENVIRONMENT:-development}
@@ -133,6 +134,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-pro-latest}
       - SEARCH1API_KEY=${SEARCH1API_KEY}
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - SECRET_KEY=${SECRET_KEY}

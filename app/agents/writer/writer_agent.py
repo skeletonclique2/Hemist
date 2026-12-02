@@ -36,7 +36,7 @@ class WriterAgent(BaseAgent):
         # Initialize Gemini client if API key is available
         if gemini_api_key:
             genai.configure(api_key=gemini_api_key)
-            self.gemini_client = genai.GenerativeModel("gemini-1.5-pro-latest")
+            self.gemini_client = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-pro-latest"))
         else:
             self.gemini_client = None
             logger.warning("No Gemini API key provided, Gemini fallback will not be available")

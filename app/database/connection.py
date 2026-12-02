@@ -5,11 +5,12 @@ from sqlalchemy.pool import QueuePool
 import structlog
 import os
 from typing import AsyncGenerator
+from contextlib import asynccontextmanager
 
 logger = structlog.get_logger()
 
 # Database configuration
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://ai_user:ai_password@localhost:5432/ai_agents")
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://ai_user@localhost:5432/ai_agents")
 ASYNC_DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
 
 # Create base class for models
@@ -56,8 +57,9 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         finally:
             await session.close()
 
+@asynccontextmanager
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
-    """Get database session for use in async contexts"""
+    """Get a session as an async context manager for services and agents."""
     async with AsyncSessionLocal() as session:
         try:
             yield session
@@ -103,8 +105,9 @@ async def init_db():
                 
     except Exception as e:
         logger.warning("Database initialization failed - running in demo mode", error=str(e))
+        if os.getenv("ENVIRONMENT", "development").lower() == "production":
+            raise
         logger.info("System will run without database functionality")
-        # Don't raise the error, just log it
 
 async def check_db_health():
     """Check database health status"""
@@ -114,6 +117,22 @@ async def check_db_health():
         return True
     except Exception as e:
         logger.error("Database health check failed", error=str(e))
+        return False
+
+
+async def check_redis_health() -> bool:
+    """Check Redis when configured without making it mandatory for local mode."""
+    redis_url = os.getenv("REDIS_URL")
+    if not redis_url:
+        return False
+    try:
+        from redis.asyncio import Redis
+        client = Redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+        await client.ping()
+        await client.aclose()
+        return True
+    except Exception as e:
+        logger.error("Redis health check failed", error=str(e))
         return False
 
 # Database models will be imported here

@@ -5,12 +5,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import structlog
 import os
+import uuid
 from contextlib import asynccontextmanager
 
 from app.core.security import authenticate_user, create_access_token
-from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
-import langsmith
-from app.database.connection import init_db
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST, Counter
+from app.database.connection import init_db, check_db_health, check_redis_health
 from app.api.routes import router as api_router
 # Removed import of create_streamlit_app as it does not exist
 # from app.frontend.streamlit_app import create_streamlit_app
@@ -35,18 +35,20 @@ structlog.configure(
 )
 
 logger = structlog.get_logger()
+HTTP_REQUESTS = Counter("http_requests_total", "HTTP requests received", ["method", "path", "status"])
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan management"""
     # Startup
     logger.info("Starting AI Agents application")
-    try:
-        # Initialize LangSmith tracing
-        langsmith.init(project_name="AI Agents System", tags=["production", "content-generation"])
-        logger.info("LangSmith tracing initialized")
-    except Exception as e:
-        logger.error("Failed to initialize LangSmith tracing", error=str(e))
+    # LangChain enables LangSmith tracing from its standard environment
+    # variables. The pinned LangSmith client has no ``langsmith.init`` API.
+    tracing_enabled = os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
+    logger.info(
+        "LangSmith tracing configured through LangChain environment",
+        enabled=tracing_enabled,
+    )
     try:
         await init_db()
         logger.info("Database initialized successfully")
@@ -66,6 +68,21 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    """Attach one correlation ID to the complete request lifecycle."""
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    try:
+        response = await call_next(request)
+        HTTP_REQUESTS.labels(request.method, request.url.path, str(response.status_code)).inc()
+        response.headers["X-Request-ID"] = request_id
+        return response
+    except Exception:
+        HTTP_REQUESTS.labels(request.method, request.url.path, "500").inc()
+        logger.exception("Request failed", request_id=request_id, path=request.url.path)
+        raise
 
 # Add global exception handler for high-end error handling
 @app.exception_handler(Exception)
@@ -87,10 +104,12 @@ async def global_exception_handler(request: Request, exc: Exception):
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:8501"
+    ).split(",") if origin.strip()],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
 # Include API routes
@@ -134,12 +153,30 @@ app.include_router(auth_router, prefix="/auth")
 @app.get("/health")
 async def health_check():
     """Health check endpoint for Docker health checks"""
+    database_ok = await check_db_health()
     return {
-        "status": "healthy",
+        "status": "healthy" if database_ok else "degraded",
         "service": "ai-agents",
         "version": "1.0.0",
-        "database": "connected"  # You can add actual DB health check here
+        "database": "connected" if database_ok else "unavailable",
     }
+
+@app.get("/ready")
+async def readiness_check():
+    """Readiness probe that requires configured runtime dependencies."""
+    database_ok = await check_db_health()
+    redis_configured = bool(os.getenv("REDIS_URL"))
+    redis_ok = await check_redis_health() if redis_configured else True
+    if not database_ok or not redis_ok:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "database": database_ok,
+                "redis": redis_ok if redis_configured else "not_configured",
+            },
+        )
+    return {"status": "ready", "database": True, "redis": True}
 
 # Prometheus metrics endpoint
 @app.get("/metrics")

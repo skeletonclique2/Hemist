@@ -7,18 +7,20 @@ from datetime import datetime, timedelta
 from typing import Optional, Union, List
 import structlog
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 from fastapi import HTTPException, status, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import os
+import bcrypt
 
 logger = structlog.get_logger()
 
-# Password hashing context
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-# JWT configuration
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
+# JWT configuration. Production must provide a strong secret explicitly.
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
+SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    if ENVIRONMENT == "production":
+        raise RuntimeError("SECRET_KEY must be configured in production")
+    SECRET_KEY = "development-only-secret-change-me"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
@@ -37,7 +39,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         bool: True if the password matches, False otherwise.
     """
     try:
-        return pwd_context.verify(plain_password, hashed_password)
+        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
     except Exception as e:
         logger.error("Password verification failed", error=str(e))
         return False
@@ -53,7 +55,7 @@ def get_password_hash(password: str) -> str:
         str: The hashed password.
     """
     try:
-        return pwd_context.hash(password)
+        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     except Exception as e:
         logger.error("Password hashing failed", error=str(e))
         raise
@@ -127,29 +129,17 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     # For now, we'll just return the payload
     return payload
 
-# Example user data for demonstration (in production, this would come from a database)
-EXAMPLE_USERS = {
-    "admin": {
-        "username": "admin",
-        "hashed_password": get_password_hash("adminpassword"),  # In production, never hardcode passwords
-        "role": "admin"
-    },
-    "user": {
-        "username": "user",
-        "hashed_password": get_password_hash("userpassword"),  # In production, never hardcode passwords
-        "role": "user"
-    },
-    "demo": {
-        "username": "demo",
-        "hashed_password": get_password_hash("demo123"),  # In production, never hardcode passwords
-        "role": "user"
-    },
-    "skeletoncliqs": {
-        "username": "skeletoncliqs",
-        "hashed_password": get_password_hash("Lolxxxno1"),
-        "role": "admin"
-    }
-}
+# Development-only users are opt-in and supplied through environment variables.
+# Production must use a real identity provider or database-backed user service.
+EXAMPLE_USERS = {}
+if ENVIRONMENT != "production" and os.getenv("ENABLE_DEMO_USERS", "false").lower() == "true":
+    demo_password = os.getenv("DEMO_ADMIN_PASSWORD")
+    if demo_password:
+        EXAMPLE_USERS["admin"] = {
+            "username": "admin",
+            "hashed_password": get_password_hash(demo_password),
+            "role": "admin",
+        }
 
 def authenticate_user(username: str, password: str) -> Optional[dict]:
     """

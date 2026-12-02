@@ -1,4 +1,4 @@
-# 1-Hour MVP Architecture - AI Publishing Pipeline
+mk# 1-Hour MVP Architecture - AI Publishing Pipeline
 
 ## Simplified MVP Scope (AI Content Focus)
 

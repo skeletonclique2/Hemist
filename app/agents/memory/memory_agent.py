@@ -12,6 +12,7 @@ from collections import defaultdict
 
 from app.core import BaseAgent, AgentType, AgentMemory
 from app.core.memory_manager import MemoryManager
+from app.database.connection import get_db_session
 
 logger = structlog.get_logger()
 
@@ -22,7 +23,8 @@ class MemoryAgent(BaseAgent):
         super().__init__(agent_id, AgentType.MEMORY, name)
         
         # Initialize memory manager
-        self.memory_manager = MemoryManager()
+        # A DB session is request-scoped; it is attached during execute().
+        self.memory_manager = None
         
         # Memory organization
         self.memory_categories = {
@@ -41,8 +43,19 @@ class MemoryAgent(BaseAgent):
         
         logger.info(f"Memory Agent {name} initialized")
     
-    async def execute(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute memory management task"""
+    async def _execute_impl(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute memory operations inside BaseAgent's retry/tracing lifecycle."""
+        try:
+            async with get_db_session() as session:
+                self.memory_manager = MemoryManager(session)
+                return await self._execute_with_manager(context)
+        except Exception as e:
+            logger.error(f"Memory operation failed: {e}")
+            await self.handle_error(e, "memory operation")
+            return {"status": "error", "error": str(e)}
+
+    async def _execute_with_manager(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Run one operation while the request-scoped manager is available."""
         try:
             operation = context.get("operation", "retrieve")
             memory_type = context.get("memory_type", "general")
@@ -73,10 +86,8 @@ class MemoryAgent(BaseAgent):
             
             return result
             
-        except Exception as e:
-            logger.error(f"Memory operation failed: {e}")
-            await self.handle_error(e, "memory operation")
-            return {"status": "error", "error": str(e)}
+        except Exception:
+            raise
     
     async def _store_memory_operation(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Handle memory storage operations"""

@@ -41,9 +41,13 @@ class MemoryManager:
         """Generate embedding for text using OpenAI"""
         try:
             if not self.openai_client:
-                # Fallback: generate random embedding
-                logger.warning("Using fallback embedding generation")
-                return np.random.randn(1536).tolist()
+                # Deterministic local fallback. Random vectors make retrieval
+                # non-repeatable and silently corrupt learning signals.
+                logger.warning("Using deterministic fallback embedding generation")
+                digest = hashlib.sha256(text.encode("utf-8")).digest()
+                values = [((digest[i % len(digest)] / 255.0) * 2.0) - 1.0 for i in range(1536)]
+                norm = float(np.linalg.norm(values)) or 1.0
+                return (np.asarray(values, dtype=np.float32) / norm).tolist()
             
             response = self.openai_client.embeddings.create(
                 model="text-embedding-ada-002",
@@ -53,7 +57,10 @@ class MemoryManager:
             
         except Exception as e:
             logger.error(f"Failed to generate embedding: {e}")
-            return np.random.randn(1536).tolist()
+            digest = hashlib.sha256(text.encode("utf-8")).digest()
+            values = [((digest[i % len(digest)] / 255.0) * 2.0) - 1.0 for i in range(1536)]
+            norm = float(np.linalg.norm(values)) or 1.0
+            return (np.asarray(values, dtype=np.float32) / norm).tolist()
     
     async def store_memory(self, content: str, memory_type: str = "general", 
                           importance_score: float = 0.5, metadata: Dict[str, Any] = None,

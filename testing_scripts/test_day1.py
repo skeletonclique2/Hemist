@@ -8,8 +8,10 @@ import asyncio
 import sys
 import os
 
-# Add the app directory to the path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'app'))
+# Add the project root to the path so `app` resolves consistently when this
+# file is run directly or through a test runner.
+project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, project_root)
 
 async def test_database_connection():
     """Test database connection setup"""
@@ -42,9 +44,11 @@ def test_api_routes():
 def test_frontend():
     """Test frontend setup"""
     try:
-        from app.frontend.streamlit_app import create_streamlit_app
+        from app.frontend import streamlit_app
         print("✅ Frontend module imported successfully")
-        print("✅ Streamlit app function is available")
+        assert hasattr(streamlit_app, "main")
+        assert hasattr(streamlit_app, "show_dashboard")
+        print("✅ Streamlit entry points are available")
         return True
     except Exception as e:
         print(f"❌ Frontend test failed: {e}")

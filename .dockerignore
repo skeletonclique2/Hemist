@@ -1,0 +1,15 @@
+.git
+.gitignore
+.DS_Store
+hem/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+backups/
+logs/
+*.log
+.env
+.env.*
+node_modules/

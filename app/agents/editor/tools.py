@@ -732,7 +732,7 @@ class EditingTools:
         """Apply basic grammar improvements"""
         try:
             # Fix common grammar issues
-            content = re.sub(r'\s+', ' ', content)  # Remove extra whitespace
+            content = re.sub(r'[ \t]+', ' ', content)  # Preserve paragraph and heading line breaks.
             content = re.sub(r'\.+', '.', content)  # Fix multiple periods
             content = re.sub(r',+', ',', content)  # Fix multiple commas
             

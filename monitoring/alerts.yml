@@ -1,0 +1,24 @@
+groups:
+  - name: hemist-operations
+    rules:
+      - alert: HemistApiDown
+        expr: up{job="hemist-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Hemist API metrics endpoint is unavailable
+      - alert: HemistQueueBacklog
+        expr: hemist_workflow_queue_depth{status="queued"} > 25
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Hemist queued workflow backlog is growing
+      - alert: HemistOldQueuedJob
+        expr: hemist_oldest_queued_workflow_age_seconds > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Hemist has a queued job older than 30 minutes

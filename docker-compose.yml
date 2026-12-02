@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: ai_agents
       POSTGRES_USER: ai_user
-      POSTGRES_PASSWORD: ai_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     ports:
       - "5432:5432"
     volumes:
@@ -18,6 +18,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   # Redis for caching and message broker
   redis:
@@ -31,43 +32,155 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    depends_on:
+      ai_agents:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/ready"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  migrate:
+    image: postgres:15-alpine
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ai_agents
+      PGUSER: ai_user
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - ./migrations/001_productionization.sql:/migrations/001_productionization.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/migrations/001_productionization.sql"]
 
   # Main AI Agent Application
   ai_agents:
     build: .
     ports:
       - "8000:8000"  # FastAPI
-      - "8501:8501"  # Streamlit frontend
+    volumes:
+      - hemist_profile_data:/app/data
     environment:
-      - DATABASE_URL=postgresql://ai_user:ai_password@postgres:5432/ai_agents
+      - DATABASE_URL=postgresql://ai_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/ai_agents
       - REDIS_URL=redis://redis:6379
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - SEARCH1API_KEY=${SEARCH1API_KEY}
       - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
-    volumes:
-      - .:/app
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - SECRET_KEY=${SECRET_KEY}
+      - ENABLE_DEMO_USERS=${ENABLE_DEMO_USERS:-false}
+      - DEMO_ADMIN_PASSWORD=${DEMO_ADMIN_PASSWORD}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8501}
+      - HEMIST_PROFILE_PATH=/app/data/haris_profile.json
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      migrate:
+        condition: service_completed_successfully
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
 
-  # Celery worker for background tasks
-  celery_worker:
+  frontend:
+    build: .
+    ports:
+      - "8501:8501"
+    environment:
+      - API_BASE_URL=http://ai_agents:8000/api/v1
+      - AUTH_URL=http://ai_agents:8000/auth/login
+    depends_on:
+      ai_agents:
+        condition: service_healthy
+    command: streamlit run app/frontend/streamlit_app.py --server.address 0.0.0.0 --server.port 8501
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Durable polling worker for background content jobs
+  content_worker:
     build: .
     environment:
-      - DATABASE_URL=postgresql://ai_user:ai_password@postgres:5432/ai_agents
+      - DATABASE_URL=postgresql://ai_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/ai_agents
       - REDIS_URL=redis://redis:6379
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-    volumes:
-      - .:/app
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - SEARCH1API_KEY=${SEARCH1API_KEY}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - SECRET_KEY=${SECRET_KEY}
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
-    command: celery -A app.celery_app worker --loglevel=info
+    command: python -m app.workers.runner
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  learning_worker:
+    build: .
+    environment:
+      - DATABASE_URL=postgresql://ai_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/ai_agents
+      - LEARNING_LOOKBACK_HOURS=${LEARNING_LOOKBACK_HOURS:-24}
+      - LEARNING_MINIMUM_EVENTS=${LEARNING_MINIMUM_EVENTS:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: python -m app.workers.learning_worker
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  publisher_worker:
+    build: .
+    environment:
+      - DATABASE_URL=postgresql://ai_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/ai_agents
+      - MEDIUM_ACCESS_TOKEN=${MEDIUM_ACCESS_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: python -m app.workers.publisher_worker
+    healthcheck:
+      disable: true
+    restart: unless-stopped
 
 volumes:
+  hemist_profile_data:
   postgres_data:
   redis_data: 
+  prometheus_data:

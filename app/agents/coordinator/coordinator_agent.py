@@ -37,14 +37,16 @@ class CoordinatorAgent(BaseAgent):
         
         logger.info(f"Coordinator Agent {name} initialized")
     
-    async def execute(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute the complete content generation workflow"""
+    async def _execute_impl(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute the workflow inside BaseAgent's retry/tracing lifecycle."""
         try:
             topic = context.get("topic", "Unknown topic")
             target_length = context.get("target_length", 1500)
             writing_style = context.get("writing_style", "professional")
             target_quality = context.get("target_quality", 0.9)
             research_depth = context.get("research_depth", "comprehensive")
+            profile = context.get("profile", {}) or {}
+            policy_config = context.get("policy_config", {})
             
             await self.start_task(f"Coordinating content generation for: {topic}")
             
@@ -54,11 +56,13 @@ class CoordinatorAgent(BaseAgent):
             
             # Phase 2: Research phase
             await self.update_progress(0.2, "Initiating research phase")
-            research_result = await self._execute_research_phase(topic, research_depth)
+            research_result = await self._execute_research_phase(topic, research_depth, profile)
             
             # Phase 3: Writing phase
             await self.update_progress(0.5, "Initiating writing phase")
-            writing_result = await self._execute_writing_phase(topic, target_length, research_result, writing_style)
+            writing_result = await self._execute_writing_phase(
+                topic, target_length, research_result, writing_style, policy_config, profile
+            )
             
             # Phase 4: Editing phase
             await self.update_progress(0.8, "Initiating editing phase")
@@ -124,7 +128,7 @@ class CoordinatorAgent(BaseAgent):
             logger.error(f"Agent initialization failed: {e}")
             raise
     
-    async def _execute_research_phase(self, topic: str, research_depth: str) -> Dict[str, Any]:
+    async def _execute_research_phase(self, topic: str, research_depth: str, profile: Dict[str, Any] = None) -> Dict[str, Any]:
         """Execute the research phase"""
         try:
             logger.info(f"Executing research phase for topic: {topic}")
@@ -137,6 +141,7 @@ class CoordinatorAgent(BaseAgent):
                 "include_statistics": True,
                 "include_examples": True
             }
+            research_context["profile"] = profile or {}
             
             # Execute research
             research_result = await self.researcher.execute(research_context)
@@ -170,8 +175,10 @@ class CoordinatorAgent(BaseAgent):
             self.agent_statuses["researcher"] = "error"
             raise
     
-    async def _execute_writing_phase(self, topic: str, target_length: int, 
-                                   research_result: Dict[str, Any], writing_style: str) -> Dict[str, Any]:
+    async def _execute_writing_phase(self, topic: str, target_length: int,
+                                   research_result: Dict[str, Any], writing_style: str,
+                                   policy_config: Dict[str, Any] = None,
+                                   profile: Dict[str, Any] = None) -> Dict[str, Any]:
         """Execute the writing phase"""
         try:
             logger.info(f"Executing writing phase for topic: {topic}")
@@ -183,7 +190,9 @@ class CoordinatorAgent(BaseAgent):
                 "research_data": research_result,
                 "writing_style": writing_style,
                 "include_citations": True,
-                "target_audience": "general"
+                "target_audience": ", ".join((profile or {}).get("audience", [])) or "general",
+                "profile": profile or {},
+                "policy_config": policy_config or {},
             }
             
             # Execute writing
@@ -230,7 +239,9 @@ class CoordinatorAgent(BaseAgent):
                 "topic": topic,
                 "research_data": research_result,
                 "target_quality": target_quality,
-                "editing_style": "comprehensive",
+                # The legacy comprehensive formatter collapses Markdown newlines.
+                # Keep the generated article's headings and paragraphs intact.
+                "editing_style": "light",
                 "include_fact_checking": True,
                 "include_quality_analysis": True
             }
@@ -272,6 +283,18 @@ class CoordinatorAgent(BaseAgent):
         """Finalize the complete workflow"""
         try:
             logger.info(f"Finalizing workflow for topic: {topic}")
+
+            sources = research_result.get("sources", [])
+            final_content = (editing_result.get("edited_content") or "").strip()
+            cited_ids = set(__import__("re").findall(r"\[S(\d+)\]", final_content))
+            valid_ids = {str(i) for i in range(1, len(sources) + 1)}
+            if len(sources) < 3 or len(cited_ids) < 3 or cited_ids - valid_ids:
+                raise RuntimeError("Final quality gate failed: article citations do not map to the live research source set.")
+            cited_sources = [
+                f"- [S{i}] [{sources[i-1].get('title') or 'Source'}]({sources[i-1].get('url')})"
+                for i in sorted((int(value) for value in cited_ids))
+            ]
+            final_content += "\n\n## Sources\n\n" + "\n".join(cited_sources)
             
             # Compile final result
             final_result = {
@@ -294,10 +317,11 @@ class CoordinatorAgent(BaseAgent):
                         "status": "completed",
                         "final_quality": editing_result.get("quality_score", 0),
                         "improvements_made": editing_result.get("improvements_made", 0),
-                        "editing_style": editing_result.get("editing_style", "")
+                    "editing_style": editing_result.get("editing_style", ""),
+                    "evidence_review": editing_result.get("evidence_review", {}),
                     }
                 },
-                "final_content": editing_result.get("edited_content", ""),
+                "final_content": final_content,
                 "final_quality": editing_result.get("quality_score", 0),
                 "workflow_metadata": {
                     "coordinator_id": self.agent_id,

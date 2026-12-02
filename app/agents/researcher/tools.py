@@ -14,6 +14,7 @@ import structlog
 from bs4 import BeautifulSoup
 import time
 import random
+import os
 import requests
 from duckduckgo_search import DDGS
 import wikipedia
@@ -34,8 +35,9 @@ class ResearchTools:
         self.max_retries = 3
         self.retry_delay = 1.0
         
-        # Initialize real research APIs
-        self.ddgs = DDGS()
+        # Initialize lazily: constructing the search client can fail in
+        # headless/minimal environments and should not prevent agent startup.
+        self.ddgs = None
         
         logger.info("Research Tools initialized with real APIs")
     
@@ -47,11 +49,18 @@ class ResearchTools:
         return self.session
     
     async def search_web(self, query: str, max_results: int = 10) -> List[Dict[str, Any]]:
-        """Search the web for information using real APIs"""
+        """Search a configured live provider; never turn an outage into fake sources."""
         try:
             logger.info(f"Searching web for: {query}")
             
-            # Use DuckDuckGo for web search
+            if os.getenv("SEARCH1API_KEY"):
+                try:
+                    results = await self._search_with_search1api(query, max_results)
+                    if results:
+                        return results
+                except Exception as provider_error:
+                    logger.warning("Search1API unavailable; trying live DuckDuckGo search", error=str(provider_error))
+            # Use a live public search provider when no paid key is configured.
             search_results = await self._search_with_duckduckgo(query, max_results)
             
             # Fallback to Wikipedia if web search fails
@@ -70,8 +79,68 @@ class ResearchTools:
             
         except Exception as e:
             logger.error(f"Web search failed: {e}")
-            # Fallback to simulated results
-            return await self._simulate_web_search(query, max_results)
+            return []
+
+    async def _search_with_search1api(self, query: str, max_results: int) -> List[Dict[str, Any]]:
+        """Use Search1API live results and page crawl content as research evidence."""
+        session = await self._get_session()
+        payload = {
+            "query": query,
+            "search_service": "google",
+            "max_results": min(max_results, 10),
+            "crawl_results": min(max_results, 5),
+            "language": "en",
+        }
+        async with session.post(
+            "https://api.search1api.com/search",
+            json=payload,
+            headers={"Authorization": f"Bearer {os.environ['SEARCH1API_KEY']}"},
+        ) as response:
+            response.raise_for_status()
+            data = await response.json()
+        results = []
+        for item in data.get("results", []):
+            url = item.get("link", "")
+            if not url.startswith(("https://", "http://")):
+                continue
+            results.append({
+                "title": str(item.get("title") or "").strip(),
+                "url": url,
+                "description": str(item.get("snippet") or "").strip(),
+                "content": str(item.get("content") or "").strip(),
+                "domain": urlparse(url).netloc.lower().removeprefix("www."),
+                "date": item.get("date") or "",
+                "search_query": query,
+                "source_provider": "Search1API",
+            })
+        logger.info("Search1API returned live results", query=query, result_count=len(results))
+        return results
+
+    async def search_topic(self, topic: str, max_sources: int = 10) -> List[Dict[str, Any]]:
+        """Search distinct angles, merge duplicate URLs, and retain query provenance."""
+        from datetime import datetime
+        year = datetime.now().year
+        queries = [
+            topic,
+            f"{topic} primary sources evidence data",
+            f"{topic} developments analysis {year}",
+        ]
+        batches = []
+        for query in queries:
+            try:
+                batches.append(await self.search_web(query, max_results=5))
+            except Exception as search_error:
+                logger.warning("A research query failed", error=str(search_error))
+                batches.append([])
+        unique: Dict[str, Dict[str, Any]] = {}
+        for batch in batches:
+            for source in batch:
+                key = source.get("url", "").split("#", 1)[0].rstrip("/").lower()
+                if key and key not in unique:
+                    unique[key] = source
+        sources = list(unique.values())
+        sources.sort(key=lambda item: bool(item.get("content")), reverse=True)
+        return sources[:max_sources]
     
     async def _search_with_duckduckgo(self, query: str, max_results: int) -> List[Dict[str, Any]]:
         """Search using DuckDuckGo API"""
@@ -79,6 +148,8 @@ class ResearchTools:
             results = []
             
             # Use DuckDuckGo search
+            if self.ddgs is None:
+                self.ddgs = DDGS()
             ddg_results = self.ddgs.text(query, max_results=max_results)
             
             for result in ddg_results:
@@ -228,65 +299,6 @@ class ResearchTools:
         except Exception as e:
             logger.error(f"Relevance calculation failed: {e}")
             return 0.5
-    
-    async def _simulate_web_search(self, query: str, max_results: int) -> List[Dict[str, Any]]:
-        """Simulate web search results as fallback"""
-        try:
-            # Generate realistic-looking search results
-            results = []
-            
-            # Common domains for different topics
-            domains = [
-                "wikipedia.org", "medium.com", "techcrunch.com", "arxiv.org",
-                "ieee.org", "acm.org", "researchgate.net", "scholar.google.com"
-            ]
-            
-            # Generate results based on query
-            for i in range(min(max_results, 8)):
-                domain = random.choice(domains)
-                title = f"{query.title()} - {self._generate_title_suffix(query, i)}"
-                url = f"https://{domain}/article/{i+1}"
-                description = f"Comprehensive information about {query} including latest developments, research findings, and practical applications."
-                
-                result = {
-                    "title": title,
-                    "url": url,
-                    "description": description,
-                    "domain": domain,
-                    "date": self._generate_random_date(),
-                    "relevance_score": random.uniform(0.7, 1.0)
-                }
-                
-                results.append(result)
-            
-            # Sort by relevance
-            results.sort(key=lambda x: x["relevance_score"], reverse=True)
-            return results
-            
-        except Exception as e:
-            logger.error(f"Simulated search failed: {e}")
-            return []
-    
-    def _generate_title_suffix(self, query: str, index: int) -> str:
-        """Generate realistic title suffixes"""
-        suffixes = [
-            "Complete Guide",
-            "Latest Research",
-            "Best Practices",
-            "Implementation Guide",
-            "Case Studies",
-            "Future Trends",
-            "Expert Analysis",
-            "Comprehensive Overview"
-        ]
-        return suffixes[index % len(suffixes)]
-    
-    def _generate_random_date(self) -> str:
-        """Generate a random recent date"""
-        import datetime
-        days_ago = random.randint(1, 365)
-        date = datetime.datetime.now() - datetime.timedelta(days=days_ago)
-        return date.strftime("%Y-%m-%d")
     
     async def extract_content(self, url: str) -> Optional[str]:
         """Extract content from a web page"""

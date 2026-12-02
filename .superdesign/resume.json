@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "targets": {
+    "studio": {
+      "targetKind": "existing-ui",
+      "projectId": "876fbc13-9b5c-41a1-b2c4-c1fbc4a42d45",
+      "baselineDraftId": "ca16f9fb-ea58-49f1-94aa-94a580831d3e",
+      "activeDraftId": "ca16f9fb-ea58-49f1-94aa-94a580831d3e",
+      "designSystemPath": ".superdesign/design-system.md",
+      "referenceIds": [
+        "brand-skel-signal-mark.svg"
+      ],
+      "brandAssets": {
+        "logo": {
+          "assetKey": "brand-skel-signal-mark.svg",
+          "url": "https://vgbujcuwptvheqijyjbe.supabase.co/storage/v1/object/public/hmac-uploads/projects/876fbc13-9b5c-41a1-b2c4-c1fbc4a42d45/brand-assets/brand-skel-signal-mark.svg/skel-signal-mark.svg"
+        }
+      },
+      "contextFiles": [
+        ".superdesign/design-system.md",
+        ".superdesign/init/routes.md",
+        ".superdesign/init/pages.md",
+        "app/frontend/streamlit_app.py",
+        "app/api/routes.py"
+      ],
+      "fingerprints": {
+        ".superdesign/design-system.md": "359688b22f35b5d9ad7255cc9efea014552ecb7c14bc71d1bc090ec8ff012565",
+        ".superdesign/init/routes.md": "4b3e4f549a460e8b61b83b03d4a9089dfe17701ecf537065ba879635d393a50b",
+        ".superdesign/init/pages.md": "c4c757b4bccf5d1ccd3023bb6917e6a84721a56d3cffbe3b7182df270fdd11ac",
+        "app/frontend/streamlit_app.py": "ab775c097bcbfb0d4758fd2c8a1c4e52865ea1c33e37b4d56c6f7e51a79030bc",
+        "app/api/routes.py": "15607cec7205aabfe2ed36f407eb17e309c8934a6745d1827a8730735663f751"
+      },
+      "components": [],
+      "drafts": {
+        "ca16f9fb-ea58-49f1-94aa-94a580831d3e": {
+          "title": "Hemist Writing Studio",
+          "visualDirection": "SKEL Labs editorial writing workspace",
+          "currentVersion": 3
+        }
+      },
+      "updatedAt": "2026-11-05T00:00:00Z"
+    }
+  }
+}

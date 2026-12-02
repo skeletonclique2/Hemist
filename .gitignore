@@ -1,6 +1,9 @@
 hem/
 .env
+.env.local
+.superdesign/tmp/
+/config/haris_profile.json
 config/__pycache__
-agents/__pycache__hem/
+agents/__pycache__/
 .gitignore
 env.env.sh

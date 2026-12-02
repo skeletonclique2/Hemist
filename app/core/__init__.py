@@ -8,6 +8,11 @@ from .memory_manager import MemoryManager
 from .agent_communication import AgentCommunicationHub, AgentMessage, MessageType, MessagePriority
 from .workflow_orchestrator import WorkflowOrchestrator, OrchestratorStatus, WorkflowExecution
 from .workflow_persistence import WorkflowPersistence
+from .contracts import (
+    JobStatus, SourceEvidence, ResearchResult, DraftResult, EditResult,
+    ContentJobRequest, FeedbackEvent, PolicyCandidate, CandidateRequest, EvaluationRequest,
+)
+from .learning import EvaluationDecision, aggregate_feedback, propose_candidate, evaluate_candidate
 
 __all__ = [
     "WorkflowStateMachine", "WorkflowContext", "WorkflowState",

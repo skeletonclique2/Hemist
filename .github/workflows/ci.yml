@@ -1,0 +1,37 @@
+name: Hemist CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile Python sources
+        run: python -m compileall -q app agents testing_scripts
+      - name: API surface smoke test
+        run: python testing_scripts/test_api_surface.py
+      - name: Failure-mode security test
+        run: python testing_scripts/test_failure_modes.py
+      - name: Runtime agent smoke test
+        run: python testing_scripts/test_runtime_agents.py
+      - name: Governed learning test
+        run: python testing_scripts/test_learning_loop.py
+      - name: Readiness contract test
+        run: python testing_scripts/test_readiness.py
+      - name: Production configuration preflight
+        env:
+          POSTGRES_PASSWORD: ci-only-postgres-secret
+          SECRET_KEY: ci-only-secret-key-that-is-longer-than-32-characters
+        run: ./scripts/validate_production_config.sh
+      - name: Infrastructure test
+        run: python testing_scripts/test_day1.py

@@ -4,6 +4,7 @@ The callable is intentionally independent of the queue implementation. It can be
 invoked by Celery today and by Temporal activities later.
 """
 
+import asyncio
 from typing import Any, Dict
 from datetime import datetime, timezone
 from uuid import UUID
@@ -14,6 +15,23 @@ from app.agents.coordinator import CoordinatorAgent
 from app.database.connection import AsyncSessionLocal
 from app.database.models import Workflow, WorkflowStep, ContentArtifact, PolicyVersion
 from app.core.metrics import CONTENT_JOBS
+from app.media import build_media, byline_for
+from app.publishing.render import extract_title
+import structlog
+
+logger = structlog.get_logger()
+
+
+async def media_artifacts(job_id: str, content: str, payload: Dict[str, Any]) -> list:
+    """Build the cover image; a media failure never fails a finished piece."""
+    try:
+        return await asyncio.to_thread(
+            build_media, job_id, content, payload["topic"],
+            payload.get("content_format", "article"), byline_for(payload.get("profile_snapshot", {})),
+        )
+    except Exception as exc:
+        logger.warning("Cover image generation failed", job_id=job_id, error=str(exc))
+        return []
 
 
 async def process_content_job(job_id: str) -> Dict[str, Any]:
@@ -53,6 +71,7 @@ async def process_content_job(job_id: str) -> Dict[str, Any]:
         coordinator = CoordinatorAgent(f"coordinator_{job_id}", "Content Coordinator")
         result = await coordinator.execute({
             "topic": payload["topic"],
+            "content_format": payload.get("content_format", "article"),
             "target_length": payload.get("target_length", 1500),
             "writing_style": payload.get("writing_style", "professional"),
             "target_quality": payload.get("target_quality", 0.85),
@@ -85,11 +104,20 @@ async def process_content_job(job_id: str) -> Dict[str, Any]:
             persisted_step.completed_at = datetime.now(timezone.utc)
         final_content = result.get("final_content")
         if final_content:
+            for media in await media_artifacts(job_id, final_content, payload):
+                session.add(ContentArtifact(
+                    workflow_id=parsed_id,
+                    artifact_type=media["artifact_type"],
+                    content=media["content"],
+                    artifact_metadata=media["metadata"],
+                ))
             session.add(ContentArtifact(
                 workflow_id=parsed_id,
                 artifact_type="final_article",
                 content=final_content,
                 artifact_metadata={
+                    "title": extract_title(final_content, payload["topic"]),
+                    "content_format": payload.get("content_format", "article"),
                     "quality": result.get("final_quality"),
                     "attempt": attempts,
                     "research": (result.get("workflow_summary") or {}).get("research_phase", {}),

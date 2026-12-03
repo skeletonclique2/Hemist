@@ -13,6 +13,7 @@ from app.core import BaseAgent, AgentType, AgentCommunicationHub
 from app.agents.researcher import ResearchAgent
 from app.agents.writer import WriterAgent
 from app.agents.editor import EditorAgent
+from app.core.formats import get_format
 
 logger = structlog.get_logger()
 
@@ -47,6 +48,8 @@ class CoordinatorAgent(BaseAgent):
             research_depth = context.get("research_depth", "comprehensive")
             profile = context.get("profile", {}) or {}
             policy_config = context.get("policy_config", {})
+            content_format = get_format(context.get("content_format"))
+            self.content_format = content_format
             
             await self.start_task(f"Coordinating content generation for: {topic}")
             
@@ -193,6 +196,7 @@ class CoordinatorAgent(BaseAgent):
                 "target_audience": ", ".join((profile or {}).get("audience", [])) or "general",
                 "profile": profile or {},
                 "policy_config": policy_config or {},
+                "content_format": getattr(self, "content_format", get_format(None)).key,
             }
             
             # Execute writing
@@ -288,7 +292,8 @@ class CoordinatorAgent(BaseAgent):
             final_content = (editing_result.get("edited_content") or "").strip()
             cited_ids = set(__import__("re").findall(r"\[S(\d+)\]", final_content))
             valid_ids = {str(i) for i in range(1, len(sources) + 1)}
-            if len(sources) < 3 or len(cited_ids) < 3 or cited_ids - valid_ids:
+            spec = getattr(self, "content_format", get_format(None))
+            if len(sources) < 3 or len(cited_ids) < spec.min_citations or cited_ids - valid_ids:
                 raise RuntimeError("Final quality gate failed: article citations do not map to the live research source set.")
             cited_sources = [
                 f"- [S{i}] [{sources[i-1].get('title') or 'Source'}]({sources[i-1].get('url')})"
@@ -322,6 +327,7 @@ class CoordinatorAgent(BaseAgent):
                     }
                 },
                 "final_content": final_content,
+                "content_format": spec.key,
                 "final_quality": editing_result.get("quality_score", 0),
                 "workflow_metadata": {
                     "coordinator_id": self.agent_id,

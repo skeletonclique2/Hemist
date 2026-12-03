@@ -1,6 +1,9 @@
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, status, Header
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from typing import List, Dict, Any, Optional
 from uuid import UUID
 import os
@@ -9,10 +12,12 @@ import structlog
 from app.database.connection import get_db, check_db_health, check_redis_health
 from app.database.models import Agent, AgentState, Workflow, WorkflowStep, ContentArtifact, PublicationAttempt, AuditEvent, FeedbackEvent, PolicyVersion, EvaluationRun, WorkerHeartbeat
 from app.core.security import get_current_user, RoleChecker
-from app.core.contracts import ContentJobRequest, FeedbackEvent as FeedbackEventRequest, CandidateRequest, EvaluationRequest, PublicationRequest
+from app.core.contracts import ContentJobRequest, FeedbackEvent as FeedbackEventRequest, CandidateRequest, EvaluationRequest, PublicationRequest, MediaRequest
 from app.core.learning import propose_candidate, evaluate_candidate
 from app.core.metrics import CONTENT_JOBS, PUBLICATION_ATTEMPTS, QUEUE_DEPTH, OLDEST_QUEUED_AGE_SECONDS
 from app.core.profile import load_profile, merge_profile
+from app.media import build_media, byline_for, resolve_media_path
+from app.publishing.render import build_export_zip, extract_title
 
 logger = structlog.get_logger()
 router = APIRouter()
@@ -299,6 +304,8 @@ async def queue_publication(
         raise HTTPException(status_code=404, detail="Content job not found")
     if not job.workflow_data.get("approved"):
         raise HTTPException(status_code=409, detail="Job must be approved before publishing")
+    if request.destination == "linkedin" and request.publish_status != "public":
+        raise HTTPException(status_code=422, detail="LinkedIn has no drafts: posting is immediate and public. Set publish_status to 'public' to confirm.")
     artifact_result = await db.execute(select(ContentArtifact).where(
         ContentArtifact.workflow_id == job_id,
         ContentArtifact.artifact_type == "final_article",
@@ -317,7 +324,7 @@ async def queue_publication(
         artifact_id=artifact.id,
         destination=request.destination,
         idempotency_key=request.idempotency_key,
-        request_data={"publish_status": request.publish_status},
+        request_data={"publish_status": request.publish_status, "cover": request.cover, "tags": request.tags},
         status="queued",
     )
     db.add(attempt)
@@ -325,7 +332,8 @@ async def queue_publication(
         workflow_id=job.id,
         actor="api",
         event_type="publication_queued",
-        details={"destination": request.destination, "idempotency_key": request.idempotency_key},
+        details={"destination": request.destination, "idempotency_key": request.idempotency_key,
+                 "publish_status": request.publish_status, "cover": request.cover},
     ))
     await db.commit()
     await db.refresh(attempt)
@@ -351,6 +359,100 @@ async def get_content_job_artifacts(job_id: UUID, db: AsyncSession = Depends(get
             "created_at": artifact.created_at.isoformat() if artifact.created_at else None,
         }
         for artifact in result.scalars().all()
+    ]
+
+
+async def _job_and_article(job_id: UUID, db: AsyncSession):
+    job = (await db.execute(select(Workflow).where(Workflow.id == job_id))).scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Content job not found")
+    article = (await db.execute(select(ContentArtifact).where(
+        ContentArtifact.workflow_id == job_id,
+        ContentArtifact.artifact_type == "final_article",
+    ).order_by(ContentArtifact.created_at.desc()))).scalars().first()
+    if not article:
+        raise HTTPException(status_code=409, detail="No final article artifact available")
+    return job, article
+
+
+@router.post("/content-jobs/{job_id}/media", dependencies=[Depends(RoleChecker(["admin", "user"]))])
+async def rebuild_content_media(job_id: UUID, request: MediaRequest, db: AsyncSession = Depends(get_db)):
+    """Rebuild the branded cover and, given keywords, find Openverse stock candidates."""
+    job, article = await _job_and_article(job_id, db)
+    data = job.workflow_data
+    media = await asyncio.to_thread(
+        build_media, str(job_id), article.content, data.get("topic", ""),
+        data.get("content_format", "article"), byline_for(data.get("profile_snapshot", {})),
+        request.image_query,
+    )
+    await db.execute(delete(ContentArtifact).where(
+        ContentArtifact.workflow_id == job_id,
+        ContentArtifact.artifact_type.in_(["cover_image", "stock_image"]),
+    ))
+    for item in media:
+        db.add(ContentArtifact(workflow_id=job_id, artifact_type=item["artifact_type"],
+                               content=item["content"], artifact_metadata=item["metadata"]))
+    await db.commit()
+    return {
+        "cover_images": sum(1 for m in media if m["artifact_type"] == "cover_image"),
+        "stock_images": sum(1 for m in media if m["artifact_type"] == "stock_image"),
+    }
+
+
+@router.get("/content-jobs/{job_id}/media/{artifact_id}", dependencies=[Depends(RoleChecker(["admin", "user"]))])
+async def get_content_media(job_id: UUID, artifact_id: UUID, db: AsyncSession = Depends(get_db)):
+    """Serve a stored cover image file."""
+    artifact = (await db.execute(select(ContentArtifact).where(
+        ContentArtifact.id == artifact_id,
+        ContentArtifact.workflow_id == job_id,
+        ContentArtifact.artifact_type == "cover_image",
+    ))).scalar_one_or_none()
+    path = resolve_media_path(artifact.content) if artifact else None
+    if not path:
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(path, media_type=(artifact.artifact_metadata or {}).get("mime", "image/png"))
+
+
+@router.get("/content-jobs/{job_id}/export", dependencies=[Depends(RoleChecker(["admin", "user"]))])
+async def export_content_bundle(job_id: UUID, db: AsyncSession = Depends(get_db)):
+    """Zip with Markdown, HTML, LinkedIn text, cover image and image credits."""
+    job, article = await _job_and_article(job_id, db)
+    media = (await db.execute(select(ContentArtifact).where(
+        ContentArtifact.workflow_id == job_id,
+        ContentArtifact.artifact_type.in_(["cover_image", "stock_image"]),
+    ))).scalars().all()
+    cover_png = None
+    for item in media:
+        if item.artifact_type == "cover_image" and (item.artifact_metadata or {}).get("kind") == "branded":
+            path = resolve_media_path(item.content)
+            cover_png = path.read_bytes() if path else None
+    stock = [item.artifact_metadata for item in media if item.artifact_type == "stock_image"]
+    title = extract_title(article.content, job.workflow_data.get("topic", "Hemist"))
+    bundle = build_export_zip(article.content, title, job.workflow_data.get("content_format", "article"),
+                              cover_png, stock)
+    return Response(bundle, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="hemist-{str(job_id)[:8]}.zip"'})
+
+
+@router.get("/content-jobs/{job_id}/publications", dependencies=[Depends(RoleChecker(["admin", "user"]))])
+async def list_content_publications(job_id: UUID, db: AsyncSession = Depends(get_db)):
+    """Return every publication attempt for a job, newest first."""
+    result = await db.execute(select(PublicationAttempt).where(
+        PublicationAttempt.workflow_id == job_id
+    ).order_by(PublicationAttempt.created_at.desc()))
+    return [
+        {
+            "id": str(row.id),
+            "destination": row.destination,
+            "status": row.status,
+            "attempts": row.attempts,
+            "request": row.request_data,
+            "url": (row.response_data or {}).get("url"),
+            "error": row.error_message,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "published_at": row.published_at.isoformat() if row.published_at else None,
+        }
+        for row in result.scalars().all()
     ]
 
 

@@ -42,6 +42,10 @@ python-jose[cryptography]==3.3.0
 bcrypt==4.0.1
 textstat==0.7.10
 
+# Media and publishing
+Pillow==10.4.0
+Markdown==3.7
+
 wikipedia==1.4.0
 duckduckgo-search==7.3.0
 arxiv==2.2.0

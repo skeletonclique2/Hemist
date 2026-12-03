@@ -1,7 +1,7 @@
 """Typed contracts shared by agents, workers, APIs, and the learning loop."""
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -51,7 +51,8 @@ class EditResult(BaseModel):
 
 class ContentJobRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=500)
-    target_length: int = Field(default=1500, ge=300, le=10000)
+    content_format: Literal["article", "essay", "linkedin_post", "newsletter"] = "article"
+    target_length: int = Field(default=1500, ge=100, le=10000)
     writing_style: str = Field(default="professional", max_length=50)
     target_quality: float = Field(default=0.85, ge=0.0, le=1.0)
     research_depth: str = Field(default="comprehensive", max_length=50)
@@ -89,8 +90,16 @@ class EvaluationRequest(BaseModel):
     dataset_name: str = Field(default="default-regression", max_length=255)
 
 
+class MediaRequest(BaseModel):
+    # Keywords for Openverse stock candidates; empty rebuilds only the branded cover.
+    image_query: str = Field(default="", max_length=100)
+
+
 class PublicationRequest(BaseModel):
-    destination: str = Field(default="medium", min_length=2, max_length=100)
+    destination: Literal["medium", "linkedin"] = "medium"
     idempotency_key: str = Field(min_length=8, max_length=255)
     publish_status: str = Field(default="draft", pattern="^(draft|public|unlisted)$")
+    # "branded" (generated header card), "stock:<n>" (nth Openverse candidate) or "none".
+    cover: str = Field(default="branded", pattern=r"^(branded|none|stock:\d{1,2})$")
+    tags: List[str] = Field(default_factory=list, max_length=5)
 

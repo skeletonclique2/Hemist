@@ -9,6 +9,8 @@ from datetime import datetime
 import structlog
 from openai import OpenAI
 import os
+
+from app.core.formats import get_format
 import google.generativeai as genai # Import for Gemini fallback
 import hashlib
 import json
@@ -46,6 +48,7 @@ class WriterAgent(BaseAgent):
         self.quality_threshold = 0.8
         self._content_cache: Dict[str, str] = {}
         self.active_policy: Dict[str, Any] = {}
+        self.content_format = get_format(None)
         
         logger.info(f"Writer Agent {name} initialized")
     
@@ -58,6 +61,7 @@ class WriterAgent(BaseAgent):
             writing_style = context.get("writing_style", "professional")
             profile = context.get("profile", {}) or {}
             self.active_policy = context.get("policy_config", {}) or {}
+            self.content_format = get_format(context.get("content_format"))
 
             sources = research_data.get("sources", [])
             verified_pages = [s for s in sources if len((s.get("content") or "").strip()) > 100]
@@ -102,6 +106,7 @@ class WriterAgent(BaseAgent):
                 "content": final_content,
                 "word_count": len(final_content.split()),
                 "writing_style": writing_style,
+                "content_format": self.content_format.key,
                 "quality_score": self._calculate_content_quality(final_content, content_plan),
                 "sources_count": len(verified_pages),
                 "citation_count": len(set(__import__("re").findall(r"\[S(\d+)\]", final_content))),
@@ -125,6 +130,12 @@ class WriterAgent(BaseAgent):
             content_structure = await self.writing_tools.create_content_structure(
                 topic, target_length, insights, sources
             )
+            # The chosen format, not the generic template, decides the section purposes.
+            content_structure["sections"] = [
+                {"title": f"Part {index}", "purpose": purpose, "target_words": int(target_length * share)}
+                for index, (purpose, share) in enumerate(self.content_format.sections, start=1)
+            ]
+            content_structure["content_format"] = self.content_format.key
             
             # Store plan in memory
             await self.store_memory(
@@ -313,17 +324,20 @@ class WriterAgent(BaseAgent):
         Active editorial policy:
         {json.dumps(self.active_policy, sort_keys=True, default=str)}
         
-        Write a specific, original article that:
-        1. Follows the specified structure
+        Format: {self.content_format.label}
+        Format rules: {self.content_format.guidance}
+
+        Write a specific, original {self.content_format.label} that:
+        1. Follows the specified structure and format rules
         2. Synthesizes the source evidence and develops a clear, non-obvious thesis
         3. Maintains the {writing_style} writing style
         4. Is approximately {content_plan.get('target_length', 1500)} words
         5. Uses concrete source-backed details, examples, and counterpoints rather than generic filler
-        6. Has clear transitions and topic-specific section headings (never use "Main Content" or "Key point 1")
+        6. Has clear transitions; any headings are topic-specific (never use "Part 1", "Main Content" or "Key point 1")
         7. Put inline evidence markers such as [S1] immediately after factual claims; use only valid source IDs above
         8. End with a concise conclusion, then stop. Do not add metadata, invented facts, or a fake references list.
         
-        Return only the finished Markdown article. Cite at least 5 distinct factual claims when the evidence allows.
+        Return only the finished Markdown {self.content_format.label}. Cite at least {max(self.content_format.min_citations, 3)} distinct factual claims when the evidence allows.
         """
         
         return prompt
@@ -434,20 +448,21 @@ class WriterAgent(BaseAgent):
     def _validate_researched_draft(self, content: str, sources: List[Dict[str, Any]]) -> None:
         """Reject placeholder prose, unsupported citation IDs, and ungrounded short drafts."""
         import re
-        if not content or len(content.split()) < 150:
+        spec = self.content_format
+        if not content or len(content.split()) < spec.min_words:
             raise RuntimeError("Draft quality gate failed: the model returned too little substantive writing.")
         forbidden = ("key point 1", "key point 2", "this topic encompasses", "comprehensive information about")
         if any(phrase in content.lower() for phrase in forbidden):
             raise RuntimeError("Draft quality gate failed: placeholder/template language was detected.")
         citation_ids = re.findall(r"\[S(\d+)\]", content)
         valid_ids = {str(i) for i in range(1, len(sources) + 1)}
-        if len(set(citation_ids)) < 3:
-            raise RuntimeError("Draft quality gate failed: fewer than 3 source-backed citations were produced.")
+        if len(set(citation_ids)) < spec.min_citations:
+            raise RuntimeError(f"Draft quality gate failed: fewer than {spec.min_citations} source-backed citations were produced.")
         if set(citation_ids) - valid_ids:
             raise RuntimeError("Draft quality gate failed: the article cites a source that was not retrieved.")
         headings = [line for line in content.splitlines() if re.match(r"^#{1,3}\s+\S", line)]
-        if len(headings) < 2:
-            raise RuntimeError("Draft quality gate failed: the article needs a readable, topic-specific structure.")
+        if len(headings) < spec.min_headings:
+            raise RuntimeError(f"Draft quality gate failed: the {spec.label} needs at least {spec.min_headings} topic-specific heading(s).")
     
     async def get_writing_history(self, topic: str = None) -> List[Dict[str, Any]]:
         """Get writing history from memory"""

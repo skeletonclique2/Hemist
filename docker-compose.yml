@@ -84,6 +84,7 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-pro-latest}
+      - IMAGE_GENERATION_PROVIDER=${IMAGE_GENERATION_PROVIDER:-}
       - SEARCH1API_KEY=${SEARCH1API_KEY}
       - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
       - ENVIRONMENT=${ENVIRONMENT:-development}
@@ -135,6 +136,7 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-pro-latest}
+      - IMAGE_GENERATION_PROVIDER=${IMAGE_GENERATION_PROVIDER:-}
       - SEARCH1API_KEY=${SEARCH1API_KEY}
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - SECRET_KEY=${SECRET_KEY}
@@ -145,6 +147,8 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    volumes:
+      - hemist_profile_data:/app/data
     command: python -m app.workers.runner
     healthcheck:
       disable: true
@@ -171,6 +175,11 @@ services:
     environment:
       - DATABASE_URL=postgresql://ai_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/ai_agents
       - MEDIUM_ACCESS_TOKEN=${MEDIUM_ACCESS_TOKEN}
+      - LINKEDIN_ACCESS_TOKEN=${LINKEDIN_ACCESS_TOKEN:-}
+      - LINKEDIN_AUTHOR_URN=${LINKEDIN_AUTHOR_URN:-}
+      - LINKEDIN_API_VERSION=${LINKEDIN_API_VERSION:-202609}
+    volumes:
+      - hemist_profile_data:/app/data
     depends_on:
       postgres:
         condition: service_healthy

@@ -106,6 +106,22 @@ class MediumPublisher:
                 "error": error_msg
             }
     
+    async def upload_image(self, image_bytes: bytes, filename: str = "cover.png",
+                           mime: str = "image/png") -> Optional[str]:
+        """Upload an image to Medium and return its hosted URL (None on failure)."""
+        if not self.access_token:
+            return None
+        response = requests.post(
+            f"{self.base_url}/images",
+            headers={"Authorization": f"Bearer {self.access_token}", "Accept": "application/json"},
+            files={"image": (filename, image_bytes, mime)},
+            timeout=60,
+        )
+        if response.status_code in [200, 201]:
+            return response.json().get("data", {}).get("url")
+        logger.error(f"Medium image upload failed: {response.status_code} - {response.text[:300]}")
+        return None
+
     async def get_user_publications(self) -> list:
         """Get list of user's Medium publications"""
         if not self.user_id and not await self.authenticate():

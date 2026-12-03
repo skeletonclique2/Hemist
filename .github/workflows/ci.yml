@@ -24,6 +24,8 @@ jobs:
         run: python testing_scripts/test_failure_modes.py
       - name: Runtime agent smoke test
         run: python testing_scripts/test_runtime_agents.py
+      - name: Media and publishing test
+        run: python testing_scripts/test_media_publishing.py
       - name: Governed learning test
         run: python testing_scripts/test_learning_loop.py
       - name: Readiness contract test

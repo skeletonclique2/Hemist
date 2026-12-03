@@ -19,6 +19,14 @@ LOGO_URL = "data:image/svg+xml;base64," + base64.b64encode(_LOGO_PATH.read_bytes
 PAGES = ["Studio", "Voice", "Library", "Learning", "Activity"]
 ACTIVE_STATUSES = {"queued", "claimed", "retrying", "running"}
 FEEDBACK_SIGNALS = ["quality", "factuality", "usefulness", "citation_quality", "originality", "safety"]
+# Mirrors app/core/formats.py: key -> (label, suggested length in words).
+FORMAT_OPTIONS = {
+    "article": ("Article · researched explainer", 1500),
+    "essay": ("Essay · thesis-led argument", 1400),
+    "linkedin_post": ("LinkedIn post · short and cited", 250),
+    "newsletter": ("Newsletter issue · 3-5 cited items", 900),
+}
+MEDIA_TYPES = {"cover_image", "stock_image"}
 
 st.set_page_config(page_title="Hemist · SKEL Labs", layout="wide")
 
@@ -366,6 +374,7 @@ def _job_artifacts(job_id: str) -> List[Dict[str, Any]]:
 
 
 def _render_artifacts(job_id: str, artifacts: List[Dict[str, Any]], prefix: str) -> None:
+    artifacts = [a for a in artifacts if a.get("artifact_type") not in MEDIA_TYPES]
     if not artifacts:
         st.info("The job is complete, but no downloadable artifact is available yet.")
         return
@@ -450,6 +459,109 @@ def _audit(job_id: str, prefix: str) -> None:
                 st.caption(str(details))
 
 
+def _api_bytes(path: str) -> Optional[bytes]:
+    """Fetch a binary API response (images, zip) with the session token."""
+    try:
+        response = requests.get(f"{API_BASE_URL}/{path.lstrip('/')}", headers=get_headers(), timeout=30)
+    except requests.RequestException:
+        return None
+    return response.content if response.ok else None
+
+
+def _media_panel(job_id: str, artifacts: List[Dict[str, Any]], prefix: str) -> None:
+    covers = [a for a in artifacts if a.get("artifact_type") == "cover_image"]
+    stock = [a for a in artifacts if a.get("artifact_type") == "stock_image"]
+    _panel_label("Images")
+    for cover in covers:
+        image = _api_bytes(f"/content-jobs/{job_id}/media/{cover['id']}")
+        if image:
+            kind = (cover.get("metadata") or {}).get("kind", "branded").replace("_", " ")
+            st.image(image, caption=f"Cover · {kind}", use_column_width=True)
+    if stock:
+        columns = st.columns(len(stock))
+        for column, item in zip(columns, stock):
+            meta = item.get("metadata") or {}
+            with column:
+                st.image(meta.get("thumbnail") or item.get("content"), use_column_width=True)
+                st.caption(f"Stock {meta.get('index')} · {meta.get('attribution', '')}")
+    with st.form(f"{prefix}-media-{job_id}"):
+        query = st.text_input(
+            "Find stock images (Openverse, commercial-use licences)",
+            placeholder="e.g. data center servers",
+            help="Use concrete visual keywords. Leave empty to only rebuild the branded cover.",
+        )
+        if st.form_submit_button("Update images"):
+            data, error, _ = api_request("POST", f"/content-jobs/{job_id}/media", json={"image_query": query})
+            if error:
+                st.error(error)
+            else:
+                st.success(f"Images updated: {data.get('stock_images', 0)} stock candidates found.")
+                st.rerun()
+
+
+def _export_panel(job_id: str, prefix: str) -> None:
+    key = f"{prefix}-bundle-{job_id}"
+    if st.button("Prepare export bundle", key=f"{key}-prepare"):
+        st.session_state[key] = _api_bytes(f"/content-jobs/{job_id}/export")
+        if not st.session_state[key]:
+            st.error("The export bundle could not be prepared.")
+    if st.session_state.get(key):
+        st.download_button(
+            "Download bundle (Markdown, HTML, LinkedIn text, images)",
+            data=st.session_state[key],
+            file_name=f"hemist-{job_id[:8]}.zip",
+            mime="application/zip",
+            key=f"{key}-download",
+        )
+
+
+def _cover_label(cover: str) -> str:
+    if cover.startswith("stock:"):
+        return f"Stock image {cover.split(':', 1)[1]}"
+    return {"branded": "Branded header", "none": "No image"}.get(cover, cover)
+
+
+def _publish_panel(job: Dict[str, Any], artifacts: List[Dict[str, Any]], prefix: str) -> None:
+    job_id = str(job.get("id", ""))
+    _panel_label("Publish")
+    stock_indexes = [(a.get("metadata") or {}).get("index") for a in artifacts if a.get("artifact_type") == "stock_image"]
+    cover_options = ["branded"] + [f"stock:{i}" for i in stock_indexes if i] + ["none"]
+    with st.form(f"{prefix}-publish-{job_id}"):
+        destination = st.selectbox("Destination", ["medium", "linkedin"],
+                                   format_func=lambda d: {"medium": "Medium", "linkedin": "LinkedIn"}[d])
+        cover = st.selectbox("Cover image", cover_options,
+                             format_func=_cover_label)
+        medium_status = st.selectbox("Medium visibility", ["draft", "unlisted", "public"],
+                                     help="Medium only. Draft is safest: review it on Medium before it goes live.")
+        tags = st.text_input("Medium tags (up to 5, comma separated)")
+        confirm_public = st.checkbox("LinkedIn only: I understand this posts publicly right away (LinkedIn has no drafts).")
+        submitted = st.form_submit_button("Queue publication")
+    if submitted:
+        if destination == "linkedin" and not confirm_public:
+            st.error("Tick the LinkedIn confirmation to post publicly.")
+        else:
+            payload = {
+                "destination": destination,
+                "idempotency_key": f"publish:{uuid.uuid4()}",
+                "publish_status": "public" if destination == "linkedin" else medium_status,
+                "cover": cover,
+                "tags": [t.strip() for t in tags.split(",") if t.strip()][:5] if destination == "medium" else [],
+            }
+            _, error, _ = api_request("POST", f"/content-jobs/{job_id}/publish", json=payload)
+            if error:
+                st.error(error)
+            else:
+                st.success("Queued. The publisher worker will post it shortly; refresh to see the result.")
+    publications, error, _ = api_request("GET", f"/content-jobs/{job_id}/publications")
+    for item in publications or []:
+        line = f"**{item['destination'].title()}** · {item['status']} · attempt {item['attempts']}"
+        if item.get("url"):
+            line += f" · [open]({item['url']})"
+        st.markdown(line)
+        if item.get("error"):
+            st.caption(f"Error: {item['error'][:300]}")
+
+
 def _show_job_detail(job: Dict[str, Any], prefix: str, *, feedback: bool = True) -> None:
     job_id = str(job.get("id", ""))
     st.markdown("---")
@@ -467,7 +579,12 @@ def _show_job_detail(job: Dict[str, Any], prefix: str, *, feedback: bool = True)
                 if step.get("error"):
                     st.error(step["error"])
     if status in {"completed", "waiting_approval"}:
-        _render_artifacts(job_id, _job_artifacts(job_id), prefix)
+        artifacts = _job_artifacts(job_id)
+        _media_panel(job_id, artifacts, prefix)
+        _render_artifacts(job_id, artifacts, prefix)
+        _export_panel(job_id, prefix)
+        if status == "completed":
+            _publish_panel(job, artifacts, prefix)
         if feedback and status == "completed":
             with st.expander("Leave feedback for the next draft", expanded=False):
                 _feedback_form(job, prefix)
@@ -485,6 +602,10 @@ def show_studio(workflows: List[Dict[str, Any]], profile: Optional[Dict[str, Any
     with main:
         _panel_label("01 / New draft")
         st.subheader("Start with the idea")
+        content_format = st.selectbox(
+            "Format", list(FORMAT_OPTIONS), format_func=lambda key: FORMAT_OPTIONS[key][0],
+            key="hemist_content_format",
+        )
         with st.form("hemist_content_job_form", clear_on_submit=False):
             topic = st.text_area(
                 "Topic",
@@ -496,8 +617,9 @@ def show_studio(workflows: List[Dict[str, Any]], profile: Optional[Dict[str, Any
             control_a, control_b = st.columns(2)
             with control_a:
                 target_length = st.number_input(
-                    "Target length", min_value=300, max_value=10000, value=1500, step=100,
-                    key="hemist_target_length",
+                    "Target length (words)", min_value=100, max_value=10000,
+                    value=FORMAT_OPTIONS[content_format][1], step=50,
+                    key=f"hemist_target_length_{content_format}",
                 )
             with control_b:
                 writing_style = st.selectbox(
@@ -515,6 +637,7 @@ def show_studio(workflows: List[Dict[str, Any]], profile: Optional[Dict[str, Any
                     "/content-jobs",
                     json={
                         "topic": topic.strip(),
+                        "content_format": content_format,
                         "target_length": int(target_length),
                         "writing_style": writing_style,
                         "idempotency_key": request_key,
